@@ -3,6 +3,7 @@ from bpy.props import PointerProperty
 from uuid import uuid4
 from mathutils import Vector
 from ..domain.measurement import valid_edit_length
+from ..domain.projection import projected_end
 from .guide import CanonGuide
 from .measurement import CanonMeasurement
 from .point import CanonPoint
@@ -19,23 +20,47 @@ classes = (
 def create_measurement(scene, point_a, point_b):
     data = scene.canon
 
-    start = data.points.add()
-    start.id = uuid4().hex
-    start.position = point_a
-    start_id = start.id
+    collections = (data.points, data.measurements, data.guides)
+    sizes = [len(c) for c in collections]
+    try:
+        ids = []
+        for position in (point_a, point_b):
+            point = data.points.add()
+            point.id = uuid4().hex
+            point.position = position
+            ids.append(point.id)
 
-    end = data.points.add()
-    end.id = uuid4().hex
-    end.position = point_b
+        measurement = data.measurements.add()
+        measurement.id = uuid4().hex
+        measurement.start_id, measurement.end_id = ids
 
-    measurement = data.measurements.add()
-    measurement.id = uuid4().hex
-    measurement.start_id = start_id
-    measurement.end_id = end.id
+        guide = data.guides.add()
+        guide.id = uuid4().hex
+        guide.measurement_id = measurement.id
+    except Exception:
+        for collection, size in zip(collections, sizes):
+            while len(collection) > size:
+                collection.remove(len(collection) - 1)
+        raise
 
-    guide = data.guides.add()
-    guide.id = uuid4().hex
-    guide.measurement_id = measurement.id
+
+def change_direction(scene, guide_id, action):
+    data = scene.canon
+    guide = next((g for g in data.guides if g.id == guide_id), None)
+    if guide is None:
+        return False
+    if action == 'FLIP':
+        guide.flipped = not guide.flipped
+        return True
+    for measurement in data.measurements:
+        if measurement.id == guide.measurement_id:
+            points = {p.id: p.position for p in data.points}
+            if measurement.start_id not in points or measurement.end_id not in points:
+                return False
+            projected_end(points[measurement.start_id], points[measurement.end_id], action)
+            measurement.projection = action
+            return True
+    return False
 
 
 def set_division(scene, guide_id, count):
@@ -50,28 +75,37 @@ class InvalidMeasurementLength(ValueError):
     """A move would leave a measurement without a valid span."""
 
 
-def move_endpoint(scene, point_id, position):
-    """Return False for a stale point. Validate all connections before writing."""
+def move_points(scene, positions):
+    """Validate all incident spans against the same proposed positions."""
     data = scene.canon
     points = {point.id: point for point in data.points}
-    point = points.get(point_id)
-    if point is None:
+    if not positions or not points.keys() >= positions.keys():
         return False
 
-    position = Vector(position)
+    proposed = {key: Vector(value) for key, value in positions.items()}
     for measurement in data.measurements:
-        if measurement.start_id == point_id:
-            other_id = measurement.end_id
-        elif measurement.end_id == point_id:
-            other_id = measurement.start_id
-        else:
+        a, b = measurement.start_id, measurement.end_id
+        if a not in proposed and b not in proposed:
             continue
-
-        other = points.get(other_id)
-        if other is None or not valid_edit_length((position - Vector(other.position)).length):
+        if a not in points or b not in points:
             raise InvalidMeasurementLength
+        start = proposed.get(a, Vector(points[a].position))
+        end = proposed.get(b, Vector(points[b].position))
+        if not valid_edit_length((end - start).length):
+            raise InvalidMeasurementLength
+        try:
+            projected_end(start, end, measurement.projection)
+        except ValueError as error:
+            raise InvalidMeasurementLength from error
 
-    point.position = position
+    originals = {key: tuple(points[key].position) for key in proposed}
+    try:
+        for key, position in proposed.items():
+            points[key].position = position
+    except Exception:
+        for key, position in originals.items():
+            points[key].position = position
+        raise
     return True
 
 

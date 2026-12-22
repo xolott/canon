@@ -12,6 +12,10 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import src as canon
 from src import operators, storage
+from src.draw.layout import label_origin
+from src.unit import input_distance, unit_to_text
+from src.viewport import state
+from src.viewport.pick import pick, snap_settings
 from src.viewport.geometry import iterate_segments, iterate_guides
 from src.picking import pick_endpoint, pick_guide
 
@@ -314,13 +318,271 @@ class RulerTests(unittest.TestCase):
         self.assertEqual(self.selected(), '')
         self.assertIsNotNone(pick_guide(self.ctx, (301, 400)))
 
+    def test_screen_label_placement(self):
+        def origin(a, b):
+            return label_origin(a, b, (80, 20), (400, 400), 4)
+
+        self.assertEqual(origin((50, 200), (350, 200)), (160, 176))
+        self.assertEqual(origin((200, 100), (200, 300)), (204, 190))
+        self.assertEqual(origin((100, 200), (300, 200)), origin((300, 200), (100, 200)))
+        # Fall back to the opposite side at the viewport boundary.
+        self.assertEqual(origin((390, 100), (390, 300)), (306, 190))
+        self.assertEqual(origin((200, 200), (200, 200)), (160, 176))
+        for rise in (-150, -30, 30, 150):
+            a, b = (100, 200 - rise), (300, 200 + rise)
+            x, y = origin(a, b)
+            self.assertEqual((x, y), origin(b, a))
+            self.assertGreater((x + 40 - 200) * rise, 0)
+            # Both upper corners must sit below the projected line.
+            for corner in (x, x + 80):
+                self.assertLess(y + 20, 200 + (corner - 200) * rise / 100)
+
+    def test_distance_entry(self):
+        units = self.scene.unit_settings
+        self.addCleanup(setattr, units, 'length_unit', units.length_unit)
+        self.addCleanup(setattr, units, 'scale_length', units.scale_length)
+        units.scale_length = 0.1
+        units.length_unit = 'CENTIMETERS'
+        self.assertAlmostEqual(input_distance("-20", units), -2)
+        self.assertEqual(unit_to_text(2), "20 cm")
+        with self.assertRaises(ValueError):
+            input_distance("-", units)
+
+    def test_projection_flip_and_rejected_group_move(self):
+        storage.create_measurement(self.scene, (0, 0, 0), (3, 4, 0))
+        guide = self.data.guides[0].id
+        op = Gesture(operators.CANON_OT_direction)
+        state.set_selection(state.view_key(self.ctx), [(guide, None)])
+
+        def length():
+            a, b = next(iterate_segments(self.ctx))
+            return (b - a).length
+
+        self.assertEqual(length(), 5)
+        op.action = 'X'
+        self.assertEqual(op.execute(self.ctx), {'FINISHED'})
+        self.assertEqual(length(), 3)
+        op.action = 'FLIP'
+        self.assertEqual(op.execute(self.ctx), {'FINISHED'})
+        self.assertTrue(self.data.guides[0].flipped)
+        op.action = 'Z'
+        self.assertEqual(op.execute(self.ctx), {'CANCELLED'})
+        self.assertEqual(length(), 3)
+        a, b = self.data.points
+        with self.assertRaises(storage.InvalidMeasurementLength):
+            storage.move_points(self.scene, {a.id: (1, 2, 0), b.id: (1, 4, 0)})
+        self.assertEqual(tuple(a.position), (0, 0, 0))
+        self.assertEqual(tuple(b.position), (3, 4, 0))
+
+    def test_ordered_selection_and_grab(self):
+        first = self.ruler()
+        second = self.ruler(600, 800)
+        select = Gesture(operators.CANON_OT_select_guide)
+        select.invoke(self.ctx, self.event(400))
+        extend = self.event(700)
+        extend.shift = True
+        select.invoke(self.ctx, extend)
+        self.assertEqual(state.selection(state.view_key(self.ctx)), ((first, None), (second, None)))
+        self.data.measurements[1].start_id = self.data.points[1].id
+        before = [Vector(p.position) for p in self.data.points]
+        for key in ('ESC', 'RET'):
+            op = Gesture(operators.CANON_OT_move_endpoint)
+            self.assertEqual(op.invoke(self.ctx, self.event(400, 'G')), {'RUNNING_MODAL'})
+            for kind in ('Y', 'X', 'MINUS', 'TWO'):
+                event = self.event(420, kind)
+                event.shift = False
+                op.modal(self.ctx, event)
+            self.assertEqual([Vector(p.position) for p in self.data.points], before)
+            result = op.modal(self.ctx, self.event(420, key))
+            self.assertEqual(result, {'CANCELLED'} if key == 'ESC' else {'FINISHED'})
+        for i, point in enumerate(self.data.points):
+            expected = before[i] if i == 2 else before[i] - Vector((2, 0, 0))
+            self.assertEqual(Vector(point.position), expected)
+
+    def enable_snap(self, *elements):
+        settings = self.scene.tool_settings
+        self.addCleanup(setattr, settings, 'snap_elements', settings.snap_elements)
+        self.addCleanup(setattr, settings, 'use_snap', settings.use_snap)
+        settings.snap_elements = set(elements)
+        settings.use_snap = True
+        return settings
+
+    def test_snap_controls_and_targets(self):
+        settings = self.enable_snap('VERTEX')
+        region, view = self.ctx.region, self.ctx.region_data
+        cube = bpy.data.objects['Cube']
+
+        def sample(point, invert=False):
+            pixel = location_3d_to_region_2d(region, view, Vector(point))
+            return pick(region, view, pixel, Vector(), invert=invert)
+
+        origin = Vector()
+        front = max((cube.matrix_world @ v.co for v in cube.data.vertices),
+                    key=lambda p: (view.view_matrix @ p).z)
+        self.assertEqual(sample(origin).kind, 'FREE')
+        self.assertEqual(sample(front).kind, 'VERTEX')
+        self.assertEqual(sample(front, True).kind, 'FREE')
+        settings.use_snap = False
+        self.assertEqual(sample(front).kind, 'FREE')
+        self.assertEqual(sample(front, True).kind, 'VERTEX')
+        settings.use_snap = True
+        self.addCleanup(setattr, settings, 'use_snap_translate', settings.use_snap_translate)
+        settings.use_snap_translate = False
+        self.assertEqual(sample(front).kind, 'FREE')
+        settings.use_snap_translate = True
+
+        edge = front.copy()
+        edge.x = 0
+        settings.snap_elements = {'EDGE'}
+        target = sample(edge)
+        self.assertEqual(target.kind, 'EDGE')
+        self.assertLess((target.position - edge).length, 1e-4)
+        self.assertEqual(sample(origin).kind, 'FREE')
+        settings.snap_elements = {'FACE'}
+        face = sample(origin)
+        self.assertEqual(face.kind, 'SURFACE')
+        settings.snap_elements = {'VOLUME'}
+        volume = sample(origin)
+        self.assertEqual(volume.kind, 'VOLUME')
+        # The view ray can be slightly off center. Reflect the entry through
+        # the sampled midpoint and check that it lands on the opposite side.
+        exit_point = 2 * volume.position - face.position
+        self.assertLess(exit_point.dot(face.position), 0)
+        self.assertAlmostEqual(max(map(abs, exit_point)), 1, places=5)
+
+        for kind in ('ORIGIN', 'GRID', 'INCREMENT', 'EDGE_MIDPOINT', 'EDGE_PERPENDICULAR',
+                     'FACE_MIDPOINT', 'FACE_PROJECT', 'FACE_NEAREST'):
+            with self.subTest(kind=kind):
+                settings.snap_elements = {kind}
+                self.assertEqual(sample(edge).kind, 'FREE')
+                self.assertIn('Unsupported', snap_settings(settings).warning)
+
+    def test_unsupported_snap_feedback(self):
+        settings = self.enable_snap('GRID')
+        region = self.ctx.region.as_pointer()
+        op = Gesture(operators.CANON_OT_new_measurement)
+        op.invoke(self.ctx, self.event(300))
+        op.modal(self.ctx, self.event(300, 'MOUSEMOVE'))
+        self.assertIn('Grid', state.snap_warning(region))
+        self.assertEqual(state.target(region).kind, 'FREE')
+        settings.use_snap = False
+        op.modal(self.ctx, self.event(300, 'MOUSEMOVE'))
+        self.assertFalse(state.snap_warning(region))
+        settings.use_snap = True
+        settings.snap_elements = {'EDGE_MIDPOINT', 'VERTEX'}
+        op.modal(self.ctx, self.event(300, 'MOUSEMOVE'))
+        self.assertEqual(op.snap.elements, {'VERTEX'})
+        self.assertIn('Edge Center', state.snap_warning(region))
+        op.modal(self.ctx, self.event(300, 'ESC'))
+        self.assertFalse(state.snap_warning(region))
+        self.ruler()
+        drag = self.drag()
+        self.assertIn('Edge Center', state.snap_warning(region))
+        drag.modal(self.ctx, self.event(320, 'ESC'))
+        self.assertFalse(state.snap_warning(region))
+
+    def test_live_snap_during_drag_and_grab(self):
+        settings = self.enable_snap('VERTEX')
+        region, view = self.ctx.region, self.ctx.region_data
+        cube = bpy.data.objects['Cube']
+        front = max((cube.matrix_world @ v.co for v in cube.data.vertices),
+                    key=lambda p: (view.view_matrix @ p).z)
+        x, y = location_3d_to_region_2d(region, view, front)
+        self.ruler()
+        point = self.data.points[0]
+        original = Vector(point.position)
+        key = state.view_key(self.ctx)
+
+        def event(kind, value='PRESS'):
+            e = self.event(round(x) + 3, kind, value)
+            e.mouse_y = region.y + round(y)
+            e.mouse_region_y = round(y)
+            return e
+
+        op = self.drag()
+        op.modal(self.ctx, event('MOUSEMOVE'))
+        self.assertEqual(state.displayed_position(key, point), front)
+        self.assertEqual(Vector(point.position), original)
+        settings.use_snap = False
+        op.modal(self.ctx, event('MOUSEMOVE'))
+        self.assertNotEqual(state.displayed_position(key, point), front)
+        self.assertIsNone(state.target(key.region))
+        settings.use_snap = True
+        self.assertEqual(op.modal(self.ctx, event('LEFTMOUSE', 'RELEASE')), {'FINISHED'})
+        self.assertEqual(Vector(point.position), front)
+        self.assertIsNone(state.target(key.region))
+
+        point.position = original
+        for confirm in ('ESC', 'RET'):
+            op = Gesture(operators.CANON_OT_move_endpoint)
+            self.assertEqual(op.invoke(self.ctx, self.event(300, 'G')), {'RUNNING_MODAL'})
+            op.modal(self.ctx, event('MOUSEMOVE'))
+            self.assertLess((state.displayed_position(key, point) - front).length, 1e-5)
+            op.modal(self.ctx, event(confirm))
+            self.assertIsNone(state.target(key.region))
+            expected = original if confirm == 'ESC' else front
+            self.assertLess((Vector(point.position) - expected).length, 1e-5)
+
+    def test_model_pick_and_fixed_samples(self):
+        self.enable_snap('VERTEX', 'FACE')
+        region, view = self.ctx.region, self.ctx.region_data
+        cube = bpy.data.objects['Cube']
+        self.addCleanup(setattr, cube, 'scale', tuple(cube.scale))
+        cube.scale = (1, 1.5, 0.75)
+        bpy.context.view_layer.update()
+
+        def sample(world, offset=(0, 0)):
+            pixel = location_3d_to_region_2d(region, view, Vector(world))
+            return pick(region, view, pixel + Vector(offset), Vector())
+
+        center = sample((0, 0, 0))
+        self.assertEqual(center.kind, 'SURFACE')
+        corners = [cube.matrix_world @ v.co for v in cube.data.vertices]
+        front = max(corners, key=lambda p: (view.view_matrix @ p).z)
+        back = min(corners, key=lambda p: (view.view_matrix @ p).z)
+        self.assertEqual(sample(front).kind, 'VERTEX')
+        self.assertNotEqual(sample(back).position, back)
+        edge = max(corners, key=lambda p: location_3d_to_region_2d(region, view, p).x)
+        self.assertEqual(sample(edge, (5, 0)).position, edge)
+        storage.create_measurement(self.scene, center.position, front)
+        cube.scale = (0.1, 0.1, 0.1)
+        bpy.context.view_layer.update()
+        self.assertEqual(sample(edge).kind, 'FREE')
+        self.assertEqual(Vector(self.data.points[1].position), front)
+
+    def test_collection_instance(self):
+        self.enable_snap('VERTEX')
+        collection = bpy.data.collections.new("Pick sample")
+        mesh = bpy.data.meshes.new("Triangle")
+        mesh.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+        obj = bpy.data.objects.new("Source", mesh)
+        collection.objects.link(obj)
+        instance = bpy.data.objects.new("Instance", None)
+        instance.instance_type = 'COLLECTION'
+        instance.instance_collection = collection
+        self.scene.collection.objects.link(instance)
+        self.addCleanup(bpy.data.collections.remove, collection)
+        self.addCleanup(bpy.data.meshes.remove, mesh)
+        self.addCleanup(bpy.data.objects.remove, obj, do_unlink=True)
+        self.addCleanup(bpy.data.objects.remove, instance, do_unlink=True)
+        instance.location = self.position(250)
+        bpy.context.view_layer.update()
+        target = pick(self.ctx.region, self.ctx.region_data, (250, 400), Vector())
+        self.assertEqual(target.kind, 'VERTEX')
+        self.assertEqual(target.position, instance.location)
+        storage.create_measurement(self.scene, target.position, Vector())
+        mesh.clear_geometry()
+        bpy.context.view_layer.update()
+        self.assertEqual(pick(self.ctx.region, self.ctx.region_data, (250, 400), Vector()).kind, 'FREE')
+        self.assertEqual(Vector(self.data.points[0].position), target.position)
+
     def test_round_trip(self):
         def snapshot():
             data = bpy.context.scene.canon
             return (
                 [(point.id, tuple(point.position)) for point in data.points],
-                [(measurement.id, measurement.start_id, measurement.end_id) for measurement in data.measurements],
-                [(guide.id, guide.measurement_id, guide.division) for guide in data.guides],
+                [(measurement.id, measurement.start_id, measurement.end_id, measurement.projection) for measurement in data.measurements],
+                [(guide.id, guide.measurement_id, guide.division, guide.flipped) for guide in data.guides],
                 sorted(bpy.data.objects.keys()), sorted(bpy.data.collections.keys()),
             )
 
@@ -329,6 +591,8 @@ class RulerTests(unittest.TestCase):
 
         self.data.guides[0].division = 3
 
+        self.data.measurements[0].projection = 'X'
+        self.data.guides[0].flipped = True
         before = snapshot()
 
         self.assertEqual(before[-2:], objects)

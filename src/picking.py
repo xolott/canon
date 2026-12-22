@@ -52,3 +52,11 @@ def pick_endpoint(context, mouse, radius=10):
             nearest_position = position
 
     return nearest_id, nearest_position
+
+
+def endpoint_guide(context, point_id):
+    data = context.scene.canon
+    measurements = {
+        m.id for m in data.measurements if point_id in (m.start_id, m.end_id)
+    }
+    return next((g.id for g in data.guides if g.measurement_id in measurements), None)

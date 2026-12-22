@@ -10,41 +10,49 @@ class ViewKey(NamedTuple):
 _selection = {}
 _moves = {}
 _previews = {}
+_targets = {}
+_snap_warnings = {}
 
 
 def view_key(context):
     return ViewKey(context.scene.as_pointer(), context.region.as_pointer())
 
 
+def selection(key):
+    """Ordered (guide ID, optional endpoint ID) pairs, active last."""
+    return _selection.get(key, ())
+
+
 def selected(key):
-    return _selection.get(key)
+    items = selection(key)
+    return items[-1][0] if items else None
 
 
-def select(key, guide_id):
-    if guide_id is None:
-        _selection.pop(key, None)
+def set_selection(key, items):
+    if items:
+        _selection[key] = tuple(items)
     else:
-        _selection[key] = guide_id
+        _selection.pop(key, None)
 
 
 def forget_guide(scene, guide_id):
-    scene_id = scene.as_pointer()
-    for key, selected_id in list(_selection.items()):
-        if key.scene == scene_id and selected_id == guide_id:
-            del _selection[key]
+    for key, items in list(_selection.items()):
+        if key.scene == scene.as_pointer():
+            set_selection(key, [item for item in items if item[0] != guide_id])
 
 
-def preview_move(key, point_id, position):
-    _moves[key] = (point_id, position)
+def preview_move(key, positions):
+    _moves[key] = positions
 
 
 def displayed_position(key, point):
-    move = _moves.get(key)
-    return move[1] if move and move[0] == point.id else point.position
+    return _moves.get(key, {}).get(point.id, point.position)
 
 
 def clear_move(key):
     _moves.pop(key, None)
+    _targets.pop(key.region, None)
+    _snap_warnings.pop(key.region, None)
 
 
 # Creation can start in the toolbar. Use the resolved window region.
@@ -56,7 +64,31 @@ def preview(region_id):
     return _previews.get(region_id)
 
 
+def set_snap_warning(region_id, message):
+    if message:
+        _snap_warnings[region_id] = message
+    else:
+        _snap_warnings.pop(region_id, None)
+
+
+def snap_warning(region_id):
+    return _snap_warnings.get(region_id, "")
+
+
+def set_target(region_id, target):
+    if target is None:
+        _targets.pop(region_id, None)
+    else:
+        _targets[region_id] = target
+
+
+def target(region_id):
+    return _targets.get(region_id)
+
+
 def clear_preview(region_id):
+    _snap_warnings.pop(region_id, None)
+    _targets.pop(region_id, None)
     _previews.pop(region_id, None)
 
 
@@ -64,3 +96,5 @@ def clear():
     _selection.clear()
     _moves.clear()
     _previews.clear()
+    _targets.clear()
+    _snap_warnings.clear()

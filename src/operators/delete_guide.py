@@ -17,17 +17,20 @@ class CANON_OT_delete_guide(bpy.types.Operator):
         return context.region_data is not None and is_tool_active(context)
 
     def invoke(self, context, event):
-        self.guide_id = state.selected(state.view_key(context)) or ""
-        if not self.guide_id:
+        self.ids = {item[0] for item in state.selection(state.view_key(context))}
+        if not self.ids:
             self.report({'INFO'}, "Select a ruler first")
             return {'CANCELLED'}
         return self.execute(context)
 
     def execute(self, context):
-        if not delete_guide(context.scene, self.guide_id):
+        ids = self.ids if hasattr(self, "ids") else {self.guide_id}
+        if not ids or not ids <= {g.id for g in context.scene.canon.guides}:
             return {'CANCELLED'}
 
-        state.forget_guide(context.scene, self.guide_id)
+        for guide_id in ids:
+            delete_guide(context.scene, guide_id)
+            state.forget_guide(context.scene, guide_id)
 
         for window in context.window_manager.windows:
             if window.scene == context.scene:

@@ -16,9 +16,10 @@ class CanonTool(bpy.types.WorkSpaceTool):
         ("canon.select_guide",
          {"type": 'LEFTMOUSE', "value": 'CLICK'},
          None),
-        ("canon.divide_guide",
-         {"type": 'RIGHTMOUSE', "value": 'PRESS'},
-         None),
+        ("canon.select_guide", {"type": 'LEFTMOUSE', "value": 'CLICK', "shift": True}, None),
+        ("canon.move_endpoint", {"type": 'G', "value": 'PRESS'}, None),
+        ("wm.call_menu", {"type": 'RIGHTMOUSE', "value": 'PRESS'},
+         {"properties": [("name", "CANON_MT_context")]}),
         ("canon.move_endpoint",
          {"type": 'LEFTMOUSE', "value": 'CLICK_DRAG'},
          None),
@@ -29,6 +30,25 @@ class CanonTool(bpy.types.WorkSpaceTool):
 
     def draw_settings(context, layout, tool):
         layout.operator("canon.new_measurement")
+        layout.prop(context.window_manager, "canon_continuous")
+
+
+class CANON_MT_context(bpy.types.Menu):
+    bl_label = "Proportion Guides"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        layout.operator("canon.divide_guide")
+        layout.operator("canon.move_endpoint").from_menu = True
+        layout.operator("canon.delete_guide")
+        layout.separator()
+        for action in ('DIRECT', 'X', 'Y', 'Z', 'FLIP'):
+            label = {'DIRECT': 'Direct Distance', 'FLIP': 'Flip Direction'}.get(action, f"Project on {action}")
+            layout.operator("canon.direction", text=label).action = action
+        layout.separator()
+        layout.operator("canon.new_measurement")
+        layout.prop(context.window_manager, "canon_continuous")
 
 
 def is_tool_active(context):

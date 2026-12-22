@@ -1,9 +1,10 @@
 import bpy
-from bpy_extras.view3d_utils import region_2d_to_location_3d
 
 from ..domain.measurement import valid_edit_length
 from ..tool import is_tool_active
+from ..unit import unit_to_text
 from ..viewport import state
+from ..viewport.pick import pick, snap_settings
 from ..storage import create_measurement
 
 
@@ -32,24 +33,31 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         self.region_key = self.region.as_pointer()
         self.view = context.region_data or context.space_data.region_3d
 
+        self.projection = self.view.perspective_matrix.copy()
+        self.snap = None
+        if hasattr(context.window_manager, 'event_timer_add'):
+            self.timer = context.window_manager.event_timer_add(0.1, window=context.window)
+        else:
+            self.timer = None
         context.window_manager.modal_handler_add(self)
 
         self.report({'INFO'}, "Place first point")
 
         return {'RUNNING_MODAL'}
 
-    def mouse_to_world(self, event, depth):
-        mouse = (
-            event.mouse_x - self.region.x,
-            event.mouse_y - self.region.y
-        )
-
-        return region_2d_to_location_3d(
-            self.region,
-            self.view,
-            mouse,
-            depth
-        )
+    def sample(self, context, event):
+        mouse = (event.mouse_x - self.region.x, event.mouse_y - self.region.y)
+        depth = self.first_point if self.first_point is not None else context.scene.cursor.location
+        self.projection = self.view.perspective_matrix.copy()
+        invert = getattr(event, 'ctrl', False)
+        self.snap = snap_settings(context.scene.tool_settings, invert)
+        state.set_snap_warning(self.region_key, self.snap.warning)
+        target = pick(self.region, self.view, mouse, depth, elements=self.snap.elements)
+        state.set_target(self.region_key, target)
+        if self.first_point is not None:
+            state.set_preview(self.region_key, self.first_point, target.preview)
+        context.area.tag_redraw()
+        return target.position
 
     def modal(self, context, event):
         if (
@@ -63,7 +71,7 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         if event.type in {'ESC', 'RIGHTMOUSE'}:
             return self.handle_cancel(context)
 
-        if event.type in {'A', 'X'}:
+        if event.type in {'A', 'X', 'G'}:
             return {'RUNNING_MODAL'}
 
         if not (
@@ -72,8 +80,15 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         ):
             return {'PASS_THROUGH'}
 
-        if event.type == 'MOUSEMOVE' and self.first_point is not None:
-            return self.handle_mouse_move(context, event)
+        if event.type == 'TIMER':
+            if (self.projection != self.view.perspective_matrix
+                    or self.snap != snap_settings(context.scene.tool_settings, event.ctrl)):
+                self.sample(context, event)
+            return {'PASS_THROUGH'}
+
+        if event.type in {'MOUSEMOVE', 'LEFT_CTRL', 'RIGHT_CTRL'}:
+            self.sample(context, event)
+            return {'RUNNING_MODAL'}
 
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             return self.handle_left_mouse_click(context, event)
@@ -85,24 +100,11 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         self.clear_preview(context)
         return {'CANCELLED'}
 
-    def handle_mouse_move(self, context, event):
-        second_point = self.mouse_to_world(event, self.first_point)
-        if second_point is None:
-            return {'RUNNING_MODAL'}
-        state.set_preview(self.region_key, self.first_point, second_point)
-        context.area.tag_redraw()
-        return {'RUNNING_MODAL'}
-
     def handle_left_mouse_click(self, context, event):
+        second_point = self.sample(context, event)
         if self.first_point is None:
-            self.first_point = self.mouse_to_world(event, context.scene.cursor.location)
-            if self.first_point is None:
-                return {'RUNNING_MODAL'}
+            self.first_point = second_point
             self.report({'INFO'}, "Place second point")
-            return {'RUNNING_MODAL'}
-
-        second_point = self.mouse_to_world(event, self.first_point)
-        if second_point is None:
             return {'RUNNING_MODAL'}
 
         distance = (second_point - self.first_point).length
@@ -111,15 +113,41 @@ class CANON_OT_new_measurement(bpy.types.Operator):
             self.report({'WARNING'}, "Points must be different")
             return {'RUNNING_MODAL'}
 
-        self.report({'INFO'}, f"Distance: {distance:.3f}")
+        self.report({'INFO'}, f"Distance: {unit_to_text(distance)}")
         create_measurement(context.scene, self.first_point, second_point)
         self.clear_preview(context)
+        if getattr(context.window_manager, 'canon_continuous', False):
+            # Let Blender finish this undo step before starting the next gesture.
+            schedule_next(context.window, self.area_key, self.region_key, self.scene_key)
         return {'FINISHED'}
 
     def clear_preview(self, context):
+        if self.timer is not None:
+            context.window_manager.event_timer_remove(self.timer)
+            self.timer = None
         state.clear_preview(self.region_key)
         if context.area is not None:
             context.area.tag_redraw()
 
     def cancel(self, context):
         self.clear_preview(context)
+
+
+def schedule_next(window, area_key, region_key, scene_key):
+    def restart():
+        context = bpy.context
+        if not hasattr(context.window_manager, 'canon_continuous'):
+            return
+        if window not in context.window_manager.windows[:] or window.scene.as_pointer() != scene_key:
+            return
+        for area in window.screen.areas:
+            if area.as_pointer() != area_key:
+                continue
+            for region in area.regions:
+                if region.as_pointer() == region_key:
+                    with context.temp_override(window=window, area=area, region=region):
+                        if context.window_manager.canon_continuous and is_tool_active(context):
+                            bpy.ops.canon.new_measurement('INVOKE_DEFAULT')
+                    return
+
+    bpy.app.timers.register(restart)
