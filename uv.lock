@@ -1,0 +1,27 @@
+version = 1
+revision = 3
+requires-python = ">=3.11"
+
+[[package]]
+name = "canon"
+version = "0.1.0"
+source = { virtual = "." }
+
+[package.dev-dependencies]
+dev = [
+    { name = "fake-bpy-module" },
+]
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [{ name = "fake-bpy-module", specifier = ">=20261221" }]
+
+[[package]]
+name = "fake-bpy-module"
+version = "20261221"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/90/6cd1fb05ebc01e3fce185e927e836562c5bec08ea228ea3cb9f944fcd674/fake_bpy_module-20261221.tar.gz", hash = "sha256:9f02127953ad7ebe3a08f099437f2aab0413ad48d2c8508168eadf0150a702e6", size = 982999, upload-time = "2026-12-21T13:46:00.531Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/35/6931cb8783229dc8a423adcd4101be7753c05d63e820bb6e0d24338eb8e0/fake_bpy_module-20261221-py3-none-any.whl", hash = "sha256:e162085970752df3c2fc72a49d14a8221189876671c55f92d26a624c730e3569", size = 1132966, upload-time = "2026-12-21T13:45:59.18Z" },
+]
