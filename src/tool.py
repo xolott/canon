@@ -29,3 +29,12 @@ class CanonTool(bpy.types.WorkSpaceTool):
 
     def draw_settings(context, layout, tool):
         layout.operator("canon.new_measurement")
+
+
+def is_tool_active(context):
+    if not context.area or context.area.type != CanonTool.bl_space_type:
+        return False
+    if context.mode != CanonTool.bl_context_mode:
+        return False
+    tool = context.workspace.tools.from_space_view3d_mode(context.mode, create=False)
+    return tool is not None and tool.idname == CanonTool.bl_idname

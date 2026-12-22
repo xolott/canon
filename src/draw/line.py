@@ -1,7 +1,7 @@
 import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
-from ._segments import iterate_segments
+from ..viewport.geometry import iterate_segments
 
 
 def line():
@@ -12,15 +12,7 @@ def line():
     if context.space_data is None or not context.space_data.overlay.show_overlays:
         return
 
-    for preview in iterate_segments(context):
-        # preview = previews.get(context.region.as_pointer())
-
-        if preview is None:
-            # return
-            continue
-
-        point_a, point_b = preview
-
+    for point_a, point_b in iterate_segments(context):
         shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
 
         batch = batch_for_shader(shader, 'LINES', {

@@ -1,7 +1,9 @@
 import bpy
 from bpy_extras.view3d_utils import region_2d_to_location_3d
 
-from ..draw import set_preview, pop_preview
+from ..domain.measurement import valid_edit_length
+from ..tool import is_tool_active
+from ..viewport import state
 from ..storage import create_measurement
 
 
@@ -12,12 +14,7 @@ class CANON_OT_new_measurement(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if not context.area or context.area.type != 'VIEW_3D':
-            return False
-        if context.mode != 'OBJECT':
-            return False
-        tool = context.workspace.tools.from_space_view3d_mode('OBJECT', create=False)
-        return tool is not None and tool.idname == 'canon.proportion_guides'
+        return is_tool_active(context)
 
     def invoke(self, context, event):
         self.first_point = None
@@ -92,7 +89,7 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         second_point = self.mouse_to_world(event, self.first_point)
         if second_point is None:
             return {'RUNNING_MODAL'}
-        set_preview(self.region_key, self.first_point, second_point)
+        state.set_preview(self.region_key, self.first_point, second_point)
         context.area.tag_redraw()
         return {'RUNNING_MODAL'}
 
@@ -110,7 +107,7 @@ class CANON_OT_new_measurement(bpy.types.Operator):
 
         distance = (second_point - self.first_point).length
 
-        if distance < 1e-6:
+        if not valid_edit_length(distance):
             self.report({'WARNING'}, "Points must be different")
             return {'RUNNING_MODAL'}
 
@@ -120,7 +117,7 @@ class CANON_OT_new_measurement(bpy.types.Operator):
         return {'FINISHED'}
 
     def clear_preview(self, context):
-        pop_preview(self.region_key)
+        state.clear_preview(self.region_key)
         if context.area is not None:
             context.area.tag_redraw()
 

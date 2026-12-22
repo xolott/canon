@@ -2,7 +2,7 @@ import blf
 import bpy
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from .ticks import ticks
-from ._segments import iterate_segments
+from ..viewport.geometry import iterate_segments
 from ..unit import unit_to_text
 
 
@@ -15,15 +15,7 @@ def label():
         return
 
     ticks(context)
-    for preview in iterate_segments(context):
-
-        # preview = previews.get(context.region.as_pointer())
-
-        if preview is None:
-            continue
-            # return
-
-        point_a, point_b = preview
+    for point_a, point_b in iterate_segments(context):
         distance = (point_b - point_a).length
         mid_point = (point_a + point_b) / 2
 
@@ -35,7 +27,6 @@ def label():
 
         if position is None:
             continue
-            # return
 
         blf.size(0, 14)
         blf.color(0, 0.2, 0.8, 1.0, 1.0)

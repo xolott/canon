@@ -1,6 +1,6 @@
 from mathutils import Vector
 from bpy_extras.view3d_utils import location_3d_to_region_2d
-from .draw._segments import iterate_guides
+from .viewport.geometry import iterate_guides, saved_endpoints
 
 
 def pick_guide(context, mouse, radius=10):
@@ -37,9 +37,9 @@ def pick_endpoint(context, mouse, radius=10):
     nearest_distance = radius
     nearest_position = None
 
-    for point in context.scene.canon.points:
+    for point_id, position in saved_endpoints(context):
         screen_point = location_3d_to_region_2d(
-            context.region, context.region_data, Vector(point.position)
+            context.region, context.region_data, Vector(position)
         )
 
         if screen_point is None:
@@ -48,7 +48,7 @@ def pick_endpoint(context, mouse, radius=10):
         distance = (mouse - screen_point).length
         if distance <= nearest_distance:
             nearest_distance = distance
-            nearest_id = point.id
-            nearest_position = point.position
+            nearest_id = point_id
+            nearest_position = position
 
     return nearest_id, nearest_position

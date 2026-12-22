@@ -2,7 +2,7 @@ from mathutils import Vector
 import gpu
 from gpu_extras.batch import batch_for_shader
 from bpy_extras.view3d_utils import location_3d_to_region_2d
-from ._segments import iterate_guides
+from ..viewport.geometry import iterate_guides
 from ..domain.rules import divide
 
 

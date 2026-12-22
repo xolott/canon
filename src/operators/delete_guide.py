@@ -1,6 +1,7 @@
 import bpy
 
-from ..draw._state import selection, view_key
+from ..tool import is_tool_active
+from ..viewport import state
 from ..storage import delete_guide
 
 
@@ -13,15 +14,10 @@ class CANON_OT_delete_guide(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if not context.area or context.area.type != 'VIEW_3D':
-            return False
-        if context.mode != 'OBJECT' or context.region_data is None:
-            return False
-        tool = context.workspace.tools.from_space_view3d_mode('OBJECT', create=False)
-        return tool is not None and tool.idname == 'canon.proportion_guides'
+        return context.region_data is not None and is_tool_active(context)
 
     def invoke(self, context, event):
-        self.guide_id = selection.get(view_key(context)) or ""
+        self.guide_id = state.selected(state.view_key(context)) or ""
         if not self.guide_id:
             self.report({'INFO'}, "Select a ruler first")
             return {'CANCELLED'}
@@ -31,10 +27,7 @@ class CANON_OT_delete_guide(bpy.types.Operator):
         if not delete_guide(context.scene, self.guide_id):
             return {'CANCELLED'}
 
-        scene_key = context.scene.as_pointer()
-        for key, guide_id in list(selection.items()):
-            if key[0] == scene_key and guide_id == self.guide_id:
-                selection.pop(key)
+        state.forget_guide(context.scene, self.guide_id)
 
         for window in context.window_manager.windows:
             if window.scene == context.scene:

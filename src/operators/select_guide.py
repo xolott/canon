@@ -1,6 +1,6 @@
 import bpy
 from ..picking import pick_guide
-from ..draw._state import selection, view_key
+from ..viewport import state
 
 
 class CANON_OT_select_guide(bpy.types.Operator):
@@ -11,7 +11,7 @@ class CANON_OT_select_guide(bpy.types.Operator):
         mouse = (event.mouse_region_x, event.mouse_region_y)
 
         guide_id = pick_guide(context, mouse)
-        selection[view_key(context)] = guide_id
+        state.select(state.view_key(context), guide_id)
 
         context.area.tag_redraw()
         return {'FINISHED'}

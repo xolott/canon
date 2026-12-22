@@ -5,8 +5,10 @@ from bpy_extras.view3d_utils import (
     region_2d_to_location_3d,
 )
 
+from ..storage import InvalidMeasurementLength, move_endpoint
+from ..tool import is_tool_active
 from ..picking import pick_endpoint
-from ..draw._state import point_overrides, selection, view_key
+from ..viewport import state
 
 
 class CANON_OT_move_endpoint(bpy.types.Operator):
@@ -16,12 +18,7 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if not context.area or context.area.type != 'VIEW_3D':
-            return False
-        if context.mode != 'OBJECT' or context.region_data is None:
-            return False
-        tool = context.workspace.tools.from_space_view3d_mode('OBJECT', create=False)
-        return tool is not None and tool.idname == 'canon.proportion_guides'
+        return context.region_data is not None and is_tool_active(context)
 
     def invoke(self, context, event):
         region = context.region
@@ -48,9 +45,9 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
         # Preserve the offset between the click and the endpoint.
         self.grab_offset = screen_point - mouse
         self.area_key = context.area.as_pointer()
-        self.key = view_key(context)
+        self.key = state.view_key(context)
 
-        self.previous_selection = selection.get(self.key)
+        self.previous_selection = state.selected(self.key)
         data = context.scene.canon
         measurement_ids = {
             measurement.id for measurement in data.measurements
@@ -58,7 +55,7 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
         }
         for guide in data.guides:
             if guide.measurement_id in measurement_ids:
-                selection[self.key] = guide.id
+                state.select(self.key, guide.id)
                 break
 
         self.update_preview(context, event)
@@ -81,7 +78,7 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
     def update_preview(self, context, event):
         position = self.mouse_to_world(event)
         if position is not None:
-            point_overrides[self.key] = {self.point_id: position}
+            state.preview_move(self.key, self.point_id, position)
         context.area.tag_redraw()
         return position
 
@@ -89,7 +86,7 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
         if (
             not self.poll(context)
             or context.area.as_pointer() != self.area_key
-            or view_key(context) != self.key
+            or state.view_key(context) != self.key
         ):
             self.cancel(context)
             return {'CANCELLED'}
@@ -113,43 +110,26 @@ class CANON_OT_move_endpoint(bpy.types.Operator):
         return {'PASS_THROUGH'}
 
     def commit(self, context, position):
-        data = context.scene.canon
-        points = {point.id: point for point in data.points}
-        point = points.get(self.point_id)
+        try:
+            moved = position is not None and move_endpoint(context.scene, self.point_id, position)
+        except InvalidMeasurementLength:
+            self.report({'WARNING'}, "Invalid measurement length")
+            moved = False
 
-        if point is None or position is None:
+        if not moved:
             self.cancel(context)
             return {'CANCELLED'}
 
-        # Reject a move that collapses any measurement using this endpoint.
-        for measurement in data.measurements:
-            if measurement.start_id == self.point_id:
-                other_id = measurement.end_id
-            elif measurement.end_id == self.point_id:
-                other_id = measurement.start_id
-            else:
-                continue
-
-            other = points.get(other_id)
-            if other is None or (position - Vector(other.position)).length < 1e-6:
-                self.report({'WARNING'}, "Invalid measurement length")
-                self.cancel(context)
-                return {'CANCELLED'}
-
-        point.position = position
         self.clear_preview(context)
         return {'FINISHED'}
 
     def clear_preview(self, context):
         if hasattr(self, "key"):
-            point_overrides.pop(self.key, None)
+            state.clear_move(self.key)
         if context.area is not None:
             context.area.tag_redraw()
 
     def cancel(self, context):
         if hasattr(self, "key"):
-            if self.previous_selection is None:
-                selection.pop(self.key, None)
-            else:
-                selection[self.key] = self.previous_selection
+            state.select(self.key, self.previous_selection)
         self.clear_preview(context)

@@ -1,6 +1,8 @@
 import bpy
 from bpy.props import PointerProperty
 from uuid import uuid4
+from mathutils import Vector
+from ..domain.measurement import valid_edit_length
 from .guide import CanonGuide
 from .measurement import CanonMeasurement
 from .point import CanonPoint
@@ -20,6 +22,7 @@ def create_measurement(scene, point_a, point_b):
     start = data.points.add()
     start.id = uuid4().hex
     start.position = point_a
+    start_id = start.id
 
     end = data.points.add()
     end.id = uuid4().hex
@@ -27,12 +30,49 @@ def create_measurement(scene, point_a, point_b):
 
     measurement = data.measurements.add()
     measurement.id = uuid4().hex
-    measurement.start_id = start.id
+    measurement.start_id = start_id
     measurement.end_id = end.id
 
     guide = data.guides.add()
     guide.id = uuid4().hex
     guide.measurement_id = measurement.id
+
+
+def set_division(scene, guide_id, count):
+    for guide in scene.canon.guides:
+        if guide.id == guide_id:
+            guide.division = count
+            return True
+    return False
+
+
+class InvalidMeasurementLength(ValueError):
+    """A move would leave a measurement without a valid span."""
+
+
+def move_endpoint(scene, point_id, position):
+    """Return False for a stale point. Validate all connections before writing."""
+    data = scene.canon
+    points = {point.id: point for point in data.points}
+    point = points.get(point_id)
+    if point is None:
+        return False
+
+    position = Vector(position)
+    for measurement in data.measurements:
+        if measurement.start_id == point_id:
+            other_id = measurement.end_id
+        elif measurement.end_id == point_id:
+            other_id = measurement.start_id
+        else:
+            continue
+
+        other = points.get(other_id)
+        if other is None or not valid_edit_length((position - Vector(other.position)).length):
+            raise InvalidMeasurementLength
+
+    point.position = position
+    return True
 
 
 def delete_guide(scene, guide_id):

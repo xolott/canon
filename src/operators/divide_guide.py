@@ -1,5 +1,7 @@
 import bpy
-from ..draw._state import selection, view_key
+
+from ..storage import set_division
+from ..viewport import state
 
 
 class CANON_OT_divide_guide(bpy.types.Operator):
@@ -16,17 +18,15 @@ class CANON_OT_divide_guide(bpy.types.Operator):
     )
 
     def invoke(self, context, event):
-        self.guide_id = selection.get(view_key(context)) or ""
+        self.guide_id = state.selected(state.view_key(context)) or ""
         if not self.guide_id:
             self.report({'WARNING'}, "Select a ruler first")
             return {'CANCELLED'}
         return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
-        for guide in context.scene.canon.guides:
-            if guide.id == self.guide_id:
-                guide.division = self.count
-                if context.area is not None:
-                    context.area.tag_redraw()
-                return {'FINISHED'}
-        return {'CANCELLED'}
+        if not set_division(context.scene, self.guide_id, self.count):
+            return {'CANCELLED'}
+        if context.area is not None:
+            context.area.tag_redraw()
+        return {'FINISHED'}
